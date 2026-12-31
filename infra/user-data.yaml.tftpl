@@ -1,0 +1,16 @@
+#cloud-config
+disable_root: false
+ssh_pwauth: false
+users:
+  - default
+  - name: root
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${public_key}
+runcmd:
+  - sysrc -x ifconfig_DEFAULT || true
+  - sysrc hostname="${hostname}" ifconfig_vtnet0="inet ${node.lan_ip} netmask 255.255.255.0" ifconfig_vtnet1="inet ${node.wan_ip} netmask 255.255.255.0" defaultrouter="${node.upstream_gw}" gateway_enable="NO" sshd_enable="YES" sendmail_enable="NONE"
+  - if grep -q '^[#]*PermitRootLogin' /etc/ssh/sshd_config; then sed -i '' 's/^[#]*PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config; else echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; fi
+  - grep -q "UseDNS no" /etc/ssh/sshd_config || echo "UseDNS no" >> /etc/ssh/sshd_config
+  - sed -i '' '/swap/d' /etc/fstab
+  - swapoff -a || true

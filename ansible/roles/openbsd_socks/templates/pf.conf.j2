@@ -1,0 +1,26 @@
+set block-policy drop
+set reassemble yes
+{% if netvm_parallel | default(false) %}
+table <netvm_nonpublic> const { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 }
+{% else %}
+set skip on lo0
+{% endif %}
+
+match inet all scrub (random-id)
+match inet proto tcp all scrub (random-id reassemble tcp)
+block drop log all
+
+# Management and SOCKS accept new handshakes only from the dedicated host address.
+pass in quick on vio0 inet proto tcp from 10.137.0.2 to {{ lan_ip }} port 22 flags S/SA keep state label "netvm-ssh"
+pass in quick on vio0 inet proto icmp from 10.137.0.2 to {{ lan_ip }} keep state
+pass in quick on vio0 inet proto tcp from 10.137.0.2 to {{ lan_ip }} port {{ socks_port }} flags S/SA keep state label "netvm-socks"
+{% if netvm_parallel | default(false) %}
+# Keep locally routed guest addresses subject to PF, including the WAN address.
+pass quick on lo0 inet from 127.0.0.0/8 to 127.0.0.0/8
+block out quick on vio1 inet from any to 10.137.2.0/30 label "netvm-wan-deny"
+block out quick on vio1 inet from any to <netvm_nonpublic> label "netvm-private-deny"
+pass out quick on vio1 inet proto { tcp, udp } from {{ wan_ip }} to {{ upstream_dns }} port 53 keep state label "netvm-dns"
+pass out quick on vio1 inet proto tcp from {{ wan_ip }} to any port != 53 flags S/SA keep state label "netvm-external"
+{% else %}
+pass out quick on vio1 inet proto { tcp, udp, icmp } from {{ wan_ip }} to any keep state
+{% endif %}

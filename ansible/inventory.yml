@@ -1,0 +1,13 @@
+"all":
+  "hosts":
+    "sys-firewall":
+      "allow_direct_dns": false
+      "ansible_host": "10.137.0.10"
+      "lan_ip": "10.137.0.10"
+      "socks_port": 41080
+      "upstream_dns": "9.9.9.9"
+      "upstream_gw": "10.137.1.1"
+      "wan_ip": "10.137.1.2"
+  "vars":
+    "ansible_python_interpreter": "/usr/local/bin/python3"
+    "ansible_user": "root"

@@ -1,0 +1,6 @@
+---
+- name: Настройка SOCKS на OpenBSD
+  hosts: sys-firewall
+  gather_facts: false
+  roles:
+    - openbsd_socks

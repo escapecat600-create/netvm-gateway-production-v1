@@ -1,0 +1,329 @@
+project:
+  name: netvm-gateway
+  release: production-v1-candidate
+  branch_role: stable-production
+  purpose: >-
+    Fedora Blind Host -> sys-firewall (FreeBSD или OpenBSD, служба SOCKS5)
+    -> Alpine Wi-Fi transport.
+  runtime_verified: false
+  source_basis:
+    production: netvm-gateway.zip (v1)
+    architecture_reference_only: netvm-gateway-v2.zip (v2; not merged)
+
+documentation:
+  overview: PROJECT_MANIFEST.md
+  user_guide: USER_GUIDE.md
+  architecture: ARCHITECTURE.md
+  acceptance: ROADMAP.md
+  recovery: SAFETY_AUDIT.md
+  pci_recovery: PCI_RECOVERY.md
+  state_recovery: STATE_MIGRATION.md
+  traffic_policies: TRAFFIC_POLICIES.md
+  parallel_openbsd: PARALLEL.md
+  parallel_netbsd: NETBSD.md
+  logical_plan: examples/routes.json
+
+parallel_openbsd:
+  mode: development_only
+  default_enabled: false
+  requires_primary: freebsd
+  guest: sys-openbsd
+  system: openbsd
+  service: socks
+  upstream: sys-net
+  profile: .netvm-parallel/profile.json
+  disk: /var/lib/libvirt/images/sys-openbsd.qcow2
+  lan: netvm-isolated
+  wan:
+    network: netvm-openbsd-wan
+    bridge: virbr-netobs
+    address: 10.137.2.2/30
+    alpine: 10.137.2.1
+    host_ip: false
+  transient: true
+  autostart: false
+  blind_host: false
+  runtime_verified: true
+  verification_scope: development_parallel_https_and_socks_logs
+
+parallel_netbsd:
+  mode: development_only
+  default_enabled: false
+  requires_primary: freebsd
+  guest: sys-netbsd
+  system: netbsd
+  service: socks
+  upstream: sys-net
+  profile: .netvm-netbsd/profile.json
+  disk: /var/lib/libvirt/images/sys-netbsd.qcow2
+  lan: netvm-isolated
+  wan:
+    network: netvm-netbsd-wan
+    bridge: virbr-netnbs
+    address: 10.137.3.2/30
+    alpine: 10.137.3.1
+    host_ip: false
+  transient: true
+  autostart: false
+  blind_host: false
+  runtime_verified: true
+  verification_scope: development_https_freebsd_and_netbsd
+
+threat_model:
+  document: THREAT_MODEL.md
+  primary_risk: >-
+    An untrusted platform or device firmware can use the radio outside the
+    assigned node's control and conceal that activity from local monitoring.
+  independent_evidence_required_for_containment: true
+  initial_compromise_assumed: true
+  cooperation_assumed: true
+  assumed_adversaries:
+    - US National Security Agency (NSA)
+    - hardware and component designers in the United States
+    - hardware and component manufacturers
+    - government authorities of the People's Republic of China
+    - security services of the People's Republic of China
+  objective: disrupt automated C2 establishment and reconnection
+  socks5_role: proof_of_concept
+  containment_verified: false
+
+separation:
+  production_v1: this directory; minimal fixed topology; conservative fixes only
+  development_v2: separate project/branch; arbitrary cascades, Unbound,
+    VLAN, RAM/disk storage and tunnel composition
+  vpn_required_in_v1: false
+
+firewall_guest:
+  selection_file: infra/netvm-firewall.auto.tfvars.json
+  default: freebsd
+  selection: once_per_deployment
+  operating_systems:
+    freebsd:
+      release: "15.1-RELEASE"
+      interfaces: [vtnet0, vtnet1]
+      bootstrap: nocloud
+      image: /var/lib/libvirt/images/freebsd-base.qcow2
+    openbsd:
+      release: "8.0"
+      status: experimental
+      interfaces: [vio0, vio1]
+      bootstrap: offline_autoinstall
+      image: /var/lib/libvirt/images/openbsd-base.qcow2
+      receipt: infra/netvm-openbsd.json
+      pending_publication: infra/.netvm-state-openbsd-pending.json
+      install_iso: https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/install80.iso
+      sha256: bc85d747c6ee4354d14fbfeee38087500386a2e9d86fa7b5ab13d840d902aa33
+  pf:
+    fragment_reassembly: true
+    ipv4_random_id: true
+    tcp_normalization: true
+
+gateway_services:
+  default: socks
+  socks:
+    protocol: SOCKS5
+    operations: [CONNECT]
+    implementations:
+      freebsd: freebsd_gateway
+      openbsd: openbsd_socks
+    openbsd_source_sha256: 1a3e267d222a2a420e56a87bd90a512adf64f00ec93c3196e314ffe8815f6d74
+
+host:
+  os: Fedora Workstation 45
+  role: blind-endpoint
+  lan_interface: virbr-netvm
+  lan_address: 10.137.0.2/24
+  default_route_in_combat_mode: absent
+  egress_policy: only loopback and TCP from 10.137.0.2 to the selected SOCKS IPv4 and port via virbr-netvm
+
+management:
+  wifi: ssh-cli-v1
+  wifi_web: disabled
+  wifi_profiles_in_guest: 1
+  wifi_mac:
+    interface: wlan0
+    default: random
+    modes: [random, permanent]
+    lifetime: netvm-wlan_service
+    prepare_before: wpa_supplicant
+    fallback_to_permanent: false
+  socks_credentials: optional_user_password
+  socks_cli_overrides: [--socks-ip, --socks-port]
+  socks_blocklist:
+    file: socks-blocklist.txt
+    scope: socks5_tcp_connect
+    targets: [exact_domain, ipv4, ipv4_cidr]
+    validate_local: "./netvm socks check-blocklist"
+    apply_with_freebsd_role: "./scripts/configure_gateway.sh"
+    restarts_proxy: true
+
+freebsd_endpoint:
+  selection: random_once_per_deployment
+  file: infra/netvm-endpoint.auto.tfvars.json
+  network: isolated
+  port_min: 1025
+  port_max: 65535
+  legacy: { lan_ip: 10.137.0.10, socks_port: 41080 }
+
+networks:
+  isolated:
+    libvirt_name: netvm-isolated
+    bridge: virbr-netvm
+    subnet: 10.137.0.0/24
+    host_ip: 10.137.0.2
+    dhcp: false
+    nat_on_host: false
+  wan:
+    libvirt_name: netvm-wan
+    bridge: virbr-netwan
+    mode: none
+    subnet: 10.137.1.0/24
+    host_ip: null
+    dhcp: false
+    nat_on_host: false
+
+nodes:
+  sys-firewall:
+    # Legacy default for endpoint.py. OS-specific names are in firewall_guest.
+    os: FreeBSD 15.1-RELEASE
+    autostart: false
+    support_end: 2027-03-31
+    role: firewall-and-socks-proxy
+    interfaces:
+      lan: { device: vtnet0, address: netvm_endpoint.lan_ip, prefix: 24 }
+      wan: { device: vtnet1, address: 10.137.1.2/24, gateway: 10.137.1.1 }
+    firewall: pf
+    proxy: { implementation: 3proxy, protocol: SOCKS5, listen_port: netvm_endpoint.socks_port }
+    dns_forwarder: 9.9.9.9
+  sys-net:
+    os: Alpine Linux
+    role: wifi-transport
+    interfaces:
+      lan: { device: eth0, address: 10.137.1.1/24 }
+      wan: { device: wlan0, address: dhcp }
+    firewall: nftables
+    nat: masquerade-on-wlan0
+    pci_passthrough:
+      local_profiles: .hardware-profiles/
+      profile_format_version: 1
+      require_isolated_group: true
+      require_physical_port_check: true
+    pci_assignment: dedicated-empty-xhci-managed-by-libvirt
+    autostart: false
+    management: ssh-key-only-via-sys-firewall
+    ssh_user: alpine
+
+traffic:
+  application_proxy_uri: 'socks5h://{lan_ip}:{socks_port}'
+  host_direct_ip_egress: denied_in_combat_mode
+  firewall_to_alpine_forward_source: 10.137.1.2/32
+  vpn_or_tor_mandatory: false
+
+planned_traffic_policy:
+  status: design_only
+  enforced: false
+  selection: per_node_at_deployment
+  nodes: [fedora, sys-firewall, sys-net]
+  directions: [input, output, forward]
+  default: deny_unlisted
+  include_link_layer: true
+  phases: [bootstrap, maintenance, protected, recovery]
+  protected:
+    network_time: deny
+    internal_arp: deny_after_verified_static_neighbors
+    wifi_arp: verified_local_dependencies_only
+    dns: explicit_resolver_and_transport_only
+    discovery: deny
+
+safety:
+  no_automatic_apply: true
+  no_destroy_existing_vm_in_build_script: true
+  host_guard_recovery_script: scripts/disable_gateway.sh
+  require_local_console_for_host_hardening: true
+  terraform_state_in_release_archive: false
+  private_artifacts_in_release_archive: false
+  git_history_in_release_archive: false
+
+prerequisites:
+  alpine_image: alpine-3.25.1-x86_64-cloudinit-r0.qcow2
+  alpine_repository_branch: v3.25
+  alpine_signing_fingerprint: F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22
+  freebsd_base_image: /var/lib/libvirt/images/freebsd-base.qcow2
+  freebsd_base_image_fetcher: scripts/fetch_freebsd_base.sh
+  freebsd_base_image_sha256: e4ca4db889f8559c9b9dfcacc70405c038476f4b6d41649b152d3809a2ed9e1f
+  ssh_public_key_default: ~/.ssh/netvm_gateway.pub
+  ssh_public_key_legacy: ~/.ssh/id_ed25519.pub
+  libvirt_pool: default
+
+diagnostics:
+  guide: DEBUGGING.md
+  directory: build/logs
+  latest: latest.log
+  latest_dev: latest-dev.log
+  last_failed: last-failed.log
+  snapshot_only: "./install.sh --diagnostics"
+  summary: "./netvm logs"
+  failure_summary: "./netvm logs --failed"
+  development_summary: "./netvm logs --dev"
+  stack_status: "./scripts/status_audit.sh"
+  wifi_status: "./install.sh --wifi"
+  wifi_mac_offline: "./install.sh --update-wifi --wifi-mac random"
+  socks_live: "./netvm logs --node sys-firewall --service socks"
+  socks_live_parallel: "./netvm logs --node sys-openbsd --service socks"
+  socks_live_netbsd: "./netvm logs --node sys-netbsd --service socks"
+  socks_live_fields: [node, os, service]
+  socks_process_lookup: fedora_current_user_optional
+  socks_live_saved_in_installer_log: false
+  storage_report: "./netvm storage"
+
+validation:
+  details: BUILD_STATUS.md
+  openbsd_target: parallel_development_verified_primary_not_run
+  netbsd_target: development_image_prepared_no_live_deployment
+  isolated_netbsd_image: passed_tcg_install_boot_npf_ssh_key_qcow2
+  isolated_netbsd_service: passed_native_build_listener_restart_cancel_rollback
+  isolated_netbsd_socks: passed_kvm_ssh_connect_bidirectional_live_log_fin
+  isolated_alpine_parallel_migration: passed_copy_v1_to_v2_permissions_and_wifi_preserved
+  triple_socks_live: pending_offline_alpine_update
+  dual_socks_live: passed_parallel_https_200_connect_ok_fin_and_curl
+  os_selection_plans: passed_mock_providers
+  isolated_openbsd_image: passed_tcg_install_sshd_qcow2
+  isolated_openbsd_boot: passed_overlay_interfaces_routes_ssh_listener_no_swap
+  isolated_openbsd_socks: passed_native_build_loopback_connect_and_denials
+  pf_normalization_target: not_run
+  target_evidence_as_of: "2026-12-30"
+  host_preflight: passed_before_autostart_change
+  blind_host: blocked_unsupported_active_uplink
+  logging: verified_success_failure_and_secret_filtering
+  isolated_alpine_wifi_cli: passed_switch_and_rollback
+  isolated_wifi_random_mac: passed_two_virtual_aps_and_dhcp
+  physical_wifi_random_mac: pending
+  isolated_freebsd_socks: passed_strong_and_iponly
+  isolated_socks_blocklist: passed_domain_ipv4_and_subnet
+  isolated_freebsd_ssh_handoff: passed_with_stub_filter
+  isolated_stack_after_cli_change: not_run
+  physical_port_verified: false
+  rollback_on_target: not_run
+  shell_syntax: passed
+  yaml_parse: passed_4_files
+  config_env_syntax: passed
+  topology_consistency: passed
+  freebsd_cloud_init_yaml: passed
+  tofu_fmt_validate_plan: fmt_validate_passed
+  original_tofu_plan: preview_5_create_0_update_0_delete
+  freebsd_base_image_check: sha256_qcow2_volume_passed
+  saved_plan_parameters: passed
+  tofu_apply: passed_5_added_0_changed_0_destroyed
+  libvirt_pool_default: active_persistent_autostart
+  ansible_syntax_apply: passed_on_target_with_socks_blocklist
+  nft_ruleset_parse: not_run_on_target
+  isolated_network_xml_schema: passed
+  isolated_network_host_check: active_address_zone_routes_passed
+  libvirt_xml_and_vm_boot: both_guests_running_ssh_confirmed
+  guest_autostart: disabled_on_target
+  on_demand_test_driver: cold_then_repeat_passed_simulated_hardware
+  on_demand_cold_boot: incomplete_saved_wifi_not_confirmed
+  wifi_test: passed_on_target
+  wifi_wpa2_ccmp_on_target: blocked_by_guest_helper_version
+  socks_e2e_test: passed_development_iponly
+  socks_blocklist_on_target: acl_verified_denial_not_tested

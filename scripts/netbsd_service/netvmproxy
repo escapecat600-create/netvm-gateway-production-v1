@@ -1,0 +1,44 @@
+#!/bin/sh
+# PROVIDE: netvmproxy
+# REQUIRE: NETWORKING LOGIN npf
+# KEYWORD: shutdown
+# Managed by NetVM. Do not start a proxy under a different boot policy.
+set -eu
+export LC_ALL=C PATH=/sbin:/bin:/usr/sbin:/usr/bin
+user=_netvmproxy
+uid=$(id -u "$user")
+test "$uid" -gt 0
+program=/usr/local/sbin/3proxy
+config=/usr/local/etc/3proxy.cfg
+
+running() {
+    pgrep -u "$uid" 3proxy >/dev/null
+}
+
+case "$1" in
+    start)
+        test "$(sha256 -q "${2:-/etc/npf.conf}")" = '@POLICY@'
+        info=$(npfctl show)
+        printf '%s\n' "$info" | grep -Eq '^# filtering:[[:space:]]+active[[:space:]]*$'
+        printf '%s\n' "$info" | grep -Fq 'netvm_normalize'
+        if running; then exit 0; else test "$?" -eq 1; fi
+        cd /
+        chroot -u "$user" -g "$user" -G "$user" / "$program" "$config"
+        ;;
+    stop)
+        if running; then
+            pkill -TERM -u "$uid" 3proxy
+            count=0
+            while running; do
+                count=$((count+1))
+                test "$count" -le 10
+                sleep 1
+            done
+            if running; then exit 1; else test "$?" -eq 1; fi
+        else
+            test "$?" -eq 1
+        fi
+        ;;
+    status) running ;;
+    *) exit 2 ;;
+esac

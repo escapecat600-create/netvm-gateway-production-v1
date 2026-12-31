@@ -1,0 +1,29 @@
+lan_if = "vtnet0"
+wan_if = "vtnet1"
+lan_ip  = "{{ lan_ip }}"
+wan_gw  = "{{ upstream_gw }}"
+socks_port = "{{ socks_port }}"
+
+set skip on lo0
+set block-policy drop
+set reassemble yes
+
+# Preserve DF and the negotiated MSS. Normalize IPv4 on both gateway links.
+match inet all scrub (random-id)
+match inet proto tcp all scrub (random-id reassemble tcp)
+
+# Default Deny: прямой транзит в обход SOCKS5 запрещён
+block drop log all
+
+pass in quick on $lan_if inet proto icmp from 10.137.0.2 to $lan_ip keep state
+pass in quick on $lan_if inet proto tcp from 10.137.0.2 to $lan_ip port 22 keep state
+
+{% if allow_direct_dns %}
+pass in quick on $lan_if inet proto { udp, tcp } from 10.137.0.2 to $lan_ip port 53 keep state
+{% endif %}
+
+# Разрешаем подключения ТОЛЬКО к SOCKS5-прокси
+pass in quick on $lan_if inet proto tcp from 10.137.0.2 to $lan_ip port $socks_port keep state
+
+# Исходящий трафик самого шлюза (3proxy / pkg / VPN)
+pass out quick on $wan_if inet proto { tcp, udp, icmp } from ($wan_if) to any keep state

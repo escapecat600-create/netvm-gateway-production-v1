@@ -1,0 +1,172 @@
+---
+- name: Проверка инвентаря OpenBSD и настроек SOCKS до изменений
+  ansible.builtin.assert:
+    that:
+      - ansible_user == 'root'
+      - ansible_python_interpreter == '/usr/local/bin/python3'
+      - ansible_host == lan_ip
+      - lan_ip is match('^10[.]137[.]0[.]([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\Z')
+      - lan_ip != '10.137.0.2'
+      - (netvm_parallel | default(false)) is boolean
+      - wan_ip == ('10.137.2.2' if (netvm_parallel | default(false)) else '10.137.1.2')
+      - upstream_gw == ('10.137.2.1' if (netvm_parallel | default(false)) else '10.137.1.1')
+      - upstream_dns == '9.9.9.9' and allow_direct_dns is false
+      - socks_port is integer and socks_port > 1024 and socks_port <= 65535
+      - (netvm_socks_user is defined) == (netvm_socks_password is defined)
+      - >-
+        netvm_socks_user is not defined or
+        (netvm_socks_user is string and netvm_socks_user is match('^[A-Za-z0-9_.-]{1,64}\Z'))
+      - >-
+        netvm_socks_password is not defined or
+        (netvm_socks_password is string and netvm_socks_password is match('^[ -~]{1,255}\Z')
+        and '{' not in netvm_socks_password and '}' not in netvm_socks_password)
+      - netvm_socks_deny is defined
+      - netvm_socks_deny is sequence and netvm_socks_deny is not string and netvm_socks_deny is not mapping
+      - >-
+        (netvm_socks_deny | select('match', '^[a-z0-9][a-z0-9.-]{0,252}(/[0-9]{1,2})?\Z') | list | length)
+        == (netvm_socks_deny | length)
+  no_log: true
+
+- name: Сверка системы, сетевых интерфейсов, SSH, PF и инструментов сборки
+  ansible.builtin.raw: |
+    set -eu
+    test "$(uname -srm)" = "OpenBSD @RELEASE@ amd64"
+    test "$(id -u)" = 0
+    test "$(sysctl -n net.inet.ip.forwarding)" = 0
+    test "$(sysctl -n net.inet6.ip6.forwarding)" = 0
+    if test -f /etc/sysctl.conf; then
+      awk '/^[[:space:]]*net[.](inet[.]ip|inet6[.]ip6)[.]forwarding[[:space:]]*=/ &&
+           !/=[[:space:]]*0[[:space:]]*(#.*)?$/ { exit 1 }' /etc/sysctl.conf
+    fi
+    lan=$(ifconfig vio0)
+    wan=$(ifconfig vio1)
+    route_info=$(route -n get default)
+    printf '%s\n' "$lan" | awk '$1=="inet" && $2=="{{ lan_ip }}" {found=1} END {exit !found}'
+    {% if netvm_parallel | default(false) %}
+    printf '%s\n' "$wan" | awk '$1=="inet" {n++; if ($2!="{{ wan_ip }}" || $3!="netmask" ||
+                             (tolower($4)!="0xfffffffc" && $4!="255.255.255.252")) bad=1}
+                             END {exit bad || n!=1}'
+    {% else %}
+    printf '%s\n' "$wan" | awk '$1=="inet" && $2=="{{ wan_ip }}" {found=1} END {exit !found}'
+    {% endif %}
+    printf '%s\n' "$route_info" | awk '$1=="gateway:" && $2=="{{ upstream_gw }}" {gw=1}
+                                      $1=="interface:" && $2=="vio1" {nic=1} END {exit !(gw && nic)}'
+    awk '$1=="nameserver" {n++; if ($2!="{{ upstream_dns }}") bad=1} END {exit bad || n!=1}' /etc/resolv.conf
+    {% if netvm_parallel | default(false) %}
+    test "$(hostname)" = sys-openbsd
+    ssh_config=$(sshd -T -C user=root,addr=10.137.0.2,host=10.137.0.2,laddr={{ lan_ip }},lport=22)
+    {% else %}
+    ssh_config=$(sshd -T)
+    {% endif %}
+    printf '%s\n' "$ssh_config" | awk '{ $1=tolower($1) }
+                  $1=="permitrootlogin" && ($2=="without-password" || $2=="prohibit-password") {root=1}
+                  $1=="pubkeyauthentication" && $2=="yes" {key=1}
+                  $1=="authenticationmethods" && NF==2 && $2=="publickey" {methods=1}
+                  $1=="passwordauthentication" && $2=="no" {passwd=1}
+                  $1=="kbdinteractiveauthentication" && $2=="no" {kbd=1}
+                  END {exit !(root && key && methods && passwd && kbd)}'
+    {% if netvm_parallel | default(false) %}
+    printf '%s\n' "$ssh_config" | awk '{ $1=tolower($1) }
+                  $1=="allowtcpforwarding" {if (NF!=2 || $2!="no") exit 1; tcp=1}
+                  $1=="permitopen" {if (NF!=2 || $2!="none") exit 1; deny=1}
+                  END {if (!(tcp && deny)) exit 1}'
+    {% endif %}
+    pf_status=$(pfctl -si)
+    printf '%s\n' "$pf_status" | grep -q '^Status: Enabled'
+    pfctl -nf /etc/pf.conf
+    test -x /usr/bin/cc
+    test -x /usr/bin/make
+    grep -Eq '^https://[^[:space:]]+$' /etc/installurl
+  changed_when: false
+
+- name: Без реквизитов не заменять конфигурацию с паролем
+  ansible.builtin.raw: |
+    set -eu
+    config=/usr/local/etc/3proxy.cfg
+    if test -f "$config"; then
+      awk '$1=="auth" {if (NF!=2 || $2!="iponly") exit 1; found=1}
+           $1=="users" {exit 1} END {if (!found) exit 1}' "$config"
+    fi
+  when: netvm_socks_user is not defined
+  changed_when: false
+
+- name: Установка Python 3 из подписанных пакетов OpenBSD
+  ansible.builtin.raw: |
+    set -eu
+    if ! test -x /usr/local/bin/python3; then
+      pkg_add -I python%3
+    fi
+    /usr/local/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))'
+    if ! id _netvmproxy >/dev/null 2>&1; then
+      useradd -g =uid -L daemon -d /var/empty -s /sbin/nologin _netvmproxy
+    fi
+    test "$(id -Gn _netvmproxy)" = _netvmproxy
+    for dir in /usr/local/etc /usr/local/sbin; do
+      if ! test -d "$dir"; then mkdir -m 0755 "$dir"; fi
+    done
+
+- name: Подготовка закрытого каталога журнала SOCKS
+  ansible.builtin.script: socks_log_dir.sh
+  args:
+    executable: /bin/sh
+
+- name: Создание закрытого каталога подготовки и восстановления на OpenBSD
+  ansible.builtin.raw: |
+    set -eu
+    umask 077
+    mktemp -d /var/backups/netvm.XXXXXXXX
+  register: netvm_backup
+
+- name: Проверка пути резервной копии
+  ansible.builtin.assert:
+    that: (netvm_backup.stdout | trim) is match('^/var/backups/netvm[.][a-zA-Z0-9]{8}$')
+    success_msg: "Резервная копия на {{ 'sys-openbsd' if (netvm_parallel | default(false)) else 'sys-firewall' }} {{ netvm_backup.stdout | trim }}"
+
+- name: Передача проверенного архива 3proxy и сценария сборки из закрытого снимка роли
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ netvm_backup.stdout | trim }}/{{ item }}"
+    mode: '0600'
+  loop: [3proxy.tar.gz, build.sh]
+
+- name: Сверка SHA-256 и сборка только исполняемого файла 3proxy штатным компилятором
+  ansible.builtin.raw: |
+    set -eu
+    cd {{ netvm_backup.stdout | trim }}
+    /bin/sh ./build.sh
+
+- name: Подготовка правил PF без изменения действующего фильтра
+  ansible.builtin.template:
+    src: pf.conf.j2
+    dest: "{{ netvm_backup.stdout | trim }}/pf.conf"
+    validate: /sbin/pfctl -nf %s
+    mode: '0600'
+
+- name: Подготовка общей конфигурации 3proxy
+  ansible.builtin.template:
+    src: 3proxy.cfg.j2
+    dest: "{{ netvm_backup.stdout | trim }}/3proxy.cfg"
+    mode: '0600'
+  diff: false
+  no_log: true
+
+- name: Подготовка службы и локального процесса возврата
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ netvm_backup.stdout | trim }}/{{ item }}"
+    mode: '0700'
+  loop: [netvmproxy, activate.py]
+
+- name: Пробная загрузка правил PF с независимым возвратом при потере SSH
+  ansible.builtin.raw: >-
+    /usr/local/bin/python3 -I -B {{ netvm_backup.stdout | trim }}/activate.py
+    prepare {{ lan_ip }} {{ socks_port }}
+
+- name: Ожидание закрытия SSH и загрузки PF на стороне контроллера
+  ansible.builtin.pause:
+    seconds: 15
+
+- name: Проверка нового соединения SSH и подтверждение службы перед фиксацией
+  ansible.builtin.raw: >-
+    /usr/local/bin/python3 -I -B {{ netvm_backup.stdout | trim }}/activate.py
+    confirm {{ lan_ip }} {{ socks_port }}

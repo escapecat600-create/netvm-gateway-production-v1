@@ -1,0 +1,6 @@
+[
+  {"name":"client-a","system":"netbsd","service":"socks","upstream":"middle"},
+  {"name":"client-b","system":"netbsd","service":"socks","upstream":"exit"},
+  {"name":"middle","system":"openbsd","service":"socks","upstream":"exit"},
+  {"name":"exit","system":"freebsd","service":"socks","upstream":"sys-net"}
+]

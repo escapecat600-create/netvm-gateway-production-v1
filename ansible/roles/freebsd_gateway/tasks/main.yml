@@ -1,0 +1,215 @@
+---
+- name: Проверка параметров авторизации до изменений
+  assert:
+    that:
+      - (netvm_socks_user is defined) == (netvm_socks_password is defined)
+      - >-
+        netvm_socks_user is not defined or
+        (netvm_socks_user is string and netvm_socks_user is match('^[A-Za-z0-9_.-]{1,64}\Z'))
+      - >-
+        netvm_socks_password is not defined or
+        (netvm_socks_password is string and netvm_socks_password is match('^[ -~]{1,255}\Z')
+        and '{' not in netvm_socks_password and '}' not in netvm_socks_password)
+      - not allow_direct_dns
+  no_log: true
+
+- name: Проверка списка запретов SOCKS перед изменениями FreeBSD
+  assert:
+    that:
+      - netvm_socks_deny is defined
+      - netvm_socks_deny is sequence and netvm_socks_deny is not string and netvm_socks_deny is not mapping
+      - >-
+        (netvm_socks_deny | select('match', '^[a-z0-9][a-z0-9.-]{0,252}(/[0-9]{1,2})?\Z') | list | length)
+        == (netvm_socks_deny | length)
+  no_log: true
+
+- name: Без реквизитов не заменять конфигурацию с паролем
+  raw: |
+    set -eu
+    config=/usr/local/etc/3proxy.cfg
+    if [ -f "$config" ]; then
+      awk '$1 == "auth" { if (NF != 2 || $2 != "iponly") exit 1; found=1 }
+           $1 == "users" { exit 1 }
+           END { if (!found) exit 1 }' "$config"
+    fi
+  when: netvm_socks_user is not defined
+  changed_when: false
+
+- name: Сверка выпуска FreeBSD до изменений
+  raw: |
+    set -eu
+    test "$(uname -sm)" = "FreeBSD amd64"
+    case "$(freebsd-version -u)" in
+      @RELEASE@-RELEASE|@RELEASE@-RELEASE-p[0-9]*) ;;
+      *) exit 1 ;;
+    esac
+  changed_when: false
+
+- name: Проверка отсутствия предыдущей установки пакетов
+  raw: |
+    set -eu
+    for process in pkg pkg-static; do
+      if pgrep -x "$process" >/dev/null; then
+        echo "FreeBSD still running $process. Wait for it to finish." >&2
+        exit 1
+      else
+        rc=$?
+        if [ "$rc" -ne 1 ]; then exit "$rc"; fi
+      fi
+    done
+  changed_when: false
+
+- name: Закрытая резервная копия файлов до изменений в FreeBSD
+  raw: |
+    set -eu
+    umask 077
+    dir=$(mktemp -d /var/backups/netvm.XXXXXXXX)
+    for file in /etc/fstab /etc/resolv.conf /etc/rc.conf /etc/pf.conf /usr/local/etc/3proxy.cfg; do
+      if [ -e "$file" ]; then
+        cp -p "$file" "$dir/"
+        cmp "$file" "$dir/${file##*/}"
+      else
+        printf '%s\n' "$file" >> "$dir/absent"
+      fi
+    done
+    echo "$dir"
+  register: netvm_backup
+
+- name: Проверка пути резервной копии
+  assert:
+    that: (netvm_backup.stdout | trim) is match('^/var/backups/netvm[.][a-zA-Z0-9]{8}$')
+    success_msg: "Резервная копия на sys-firewall {{ netvm_backup.stdout | trim }}"
+
+- name: Отключение swap на лету и в /etc/fstab
+  raw: |
+    set -eu
+    sed -i '' '/[[:space:]]swap[[:space:]]/d' /etc/fstab
+    swapinfo -k > /dev/null
+    if [ "$(swapinfo -k | wc -l)" -gt 1 ]; then swapoff -a; fi
+  changed_when: false
+
+- name: Настройка единственного DNS resolver для установки пакетов и 3proxy
+  raw: printf "nameserver {{ upstream_dns }}\n" > /etc/resolv.conf
+  changed_when: false
+
+- name: Bootstrap pkg и проверка готовности менеджера пакетов
+  raw: |
+    set -eu
+    if ! pkg -N; then
+      env ASSUME_ALWAYS_YES=yes pkg bootstrap
+      pkg -N
+    fi
+  changed_when: false
+
+- name: Установка Python3 и проверка интерпретатора Ansible
+  raw: |
+    set -eu
+    if ! command -v python3 >/dev/null; then pkg install -y python3; fi
+    {{ ansible_python_interpreter | quote }} --version
+  changed_when: false
+
+- name: Передача проверенного пакета 3proxy из локального снимка при наличии
+  copy:
+    src: 3proxy.pkg
+    dest: "{{ netvm_backup.stdout | trim }}/3proxy.pkg"
+    mode: '0600'
+  when: (role_path + '/files/3proxy.pkg') is file
+
+- name: Установка закреплённой версии 3proxy и проверка исполняемого файла
+  raw: |
+    set -eu
+    cd {{ netvm_backup.stdout | trim | quote }}
+    if ! pkg info -e 3proxy; then
+      test ! -e /usr/local/bin/3proxy
+      test ! -L /usr/local/bin/3proxy
+      if test ! -f 3proxy.pkg; then fetch -o 3proxy.pkg '@URL@'; fi
+      test "$(sha256 -q 3proxy.pkg)" = '@PACKAGE@'
+      pkg add ./3proxy.pkg
+    fi
+    test "$(pkg query '%o:%v' 3proxy)" = 'net/3proxy:@VERSION@'
+    test -x /usr/local/bin/3proxy
+    test ! -L /usr/local/bin/3proxy
+    test "$(sha256 -q /usr/local/bin/3proxy)" = '@BINARY@'
+    rm -f 3proxy.pkg
+  changed_when: false
+
+- name: Подготовка закрытого каталога журнала SOCKS
+  ansible.builtin.script: socks_log_dir.sh
+  args:
+    executable: /bin/sh
+
+- name: Подготовка устройства PF до проверки шаблона
+  raw: |
+    set -eu
+    if [ ! -c /dev/pf ]; then kldload pf; fi
+    test -c /dev/pf
+  changed_when: false
+
+- name: Развёртывание /etc/pf.conf
+  template:
+    src: pf.conf.j2
+    dest: /etc/pf.conf
+    validate: /sbin/pfctl -nf %s
+    backup: true
+    mode: '0644'
+
+- name: Развёртывание /usr/local/etc/3proxy.cfg
+  template:
+    src: 3proxy.cfg.j2
+    dest: /usr/local/etc/3proxy.cfg
+    owner: root
+    group: wheel
+    mode: '0600'
+    backup: false
+  diff: false
+  no_log: true
+
+- name: Подготовка локального включения PF в госте
+  copy:
+    src: activate-pf.sh
+    dest: "{{ netvm_backup.stdout | trim }}/activate-pf.sh"
+    mode: '0700'
+
+- name: Передача загрузки правил отдельному процессу после закрытия SSH
+  command: "/bin/sh {{ netvm_backup.stdout | trim }}/activate-pf.sh prepare"
+
+# The worker is limited to 10 seconds, with a further second before forced exit.
+# pause runs on the controller, so there is no SSH channel to keep alive here.
+- name: Ожидание завершения смены правил без подключения к гостю
+  pause:
+    seconds: 12
+
+- name: Подтверждение загрузки PF через новое SSH-соединение
+  command: "/bin/sh {{ netvm_backup.stdout | trim }}/activate-pf.sh verify"
+  changed_when: false
+
+- name: Сохранение подтверждённой конфигурации PF до запуска прокси
+  raw: |
+    set -eu
+    sysrc pf_enable="YES"
+    sysrc pf_rules="/etc/pf.conf"
+    sysrc pflog_enable="YES"
+
+- name: Запуск 3proxy и проверка службы
+  raw: |
+    set -eu
+    status="$(LC_ALL=C pfctl -si)"
+    printf '%s\n' "$status" | grep -q '^Status: Enabled'
+    if service 3proxy onestatus; then
+      service 3proxy onerestart
+    else
+      service 3proxy onestart
+    fi
+    sleep 1
+    service 3proxy onestatus
+    sockstat -4 -l | grep -F '{{ lan_ip }}:{{ socks_port }} '
+  changed_when: false
+  no_log: true
+
+- name: Настройка rc.conf для 3proxy (name=threeproxy)
+  raw: |
+    set -eu
+    sed -i '' '/^3proxy_/d; /^threeproxy_conf/d' /etc/rc.conf
+    sysrc threeproxy_enable="YES"
+    sysrc threeproxy_flags="/usr/local/etc/3proxy.cfg"
+  changed_when: false

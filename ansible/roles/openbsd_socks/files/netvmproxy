@@ -1,0 +1,11 @@
+#!/bin/ksh
+# Managed by NetVM. The shared 3proxy configuration includes 'daemon'.
+daemon="/usr/local/sbin/3proxy"
+daemon_flags="/usr/local/etc/3proxy.cfg"
+daemon_user="_netvmproxy"
+daemon_timeout=10
+
+. /etc/rc.d/rc.subr
+
+rc_reload=NO
+rc_cmd "$1"

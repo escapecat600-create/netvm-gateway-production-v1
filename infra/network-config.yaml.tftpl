@@ -1,0 +1,7 @@
+version: 2
+ethernets:
+  vtnet0:
+    addresses: ["${lan_ip}/24"]
+  vtnet1:
+    addresses: ["${wan_ip}/24"]
+    gateway4: "${upstream_gw}"

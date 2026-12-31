@@ -1,0 +1,6 @@
+<network>
+  <name>netvm-isolated</name>
+  <bridge name='virbr-netvm' stp='off' delay='0' zone='drop'/>
+  <dns enable='no'/>
+  <ip address='10.137.0.2' netmask='255.255.255.0'/>
+</network>

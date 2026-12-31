@@ -1,0 +1,6 @@
+---
+- name: Настройка шлюзовых узлов FreeBSD
+  hosts: all
+  gather_facts: false
+  roles:
+    - freebsd_gateway

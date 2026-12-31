@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base="$(cd "$(dirname "$0")" && pwd)"
+if [[ ${1:-} == --debug && ( ${2:-} == logs || ${2:-} == storage || ( ${2:-} == socks && ${3:-} == log ) ) ]]; then shift; fi
+# Never pipe destination metadata through the persistent installer journal.
+if [[ ${1:-} == resilience ]]; then
+    shift
+    exec python3 -I -B -u "$base/scripts/resilience.py" "$@"
+fi
+if [[ ${1:-} == parallel && ${2:-} == plan ]]; then
+    shift 2
+    exec python3 -I -B "$base/scripts/gateway_nodes.py" "$@"
+fi
+if [[ ${1:-} == socks && ${2:-} == check-blocklist ]]; then
+    [[ $# == 2 ]] || { echo 'Usage: ./netvm socks check-blocklist' >&2; exit 2; }
+    exec python3 -I -B "$base/scripts/socks_blocklist.py"
+fi
+if [[ ${1:-} == socks && ${2:-} == log ]]; then
+    shift 2
+    exec python3 -I -B "$base/scripts/socks_log.py" --service socks "$@"
+fi
+if [[ ${1:-} == socks && ${2:-} == status ]]; then
+    shift
+    exec python3 -I -B -u "$base/scripts/socks_manage.py" "$@"
+fi
+if [[ ${1:-} == storage ]]; then
+    [[ $# == 1 ]] || { echo 'Usage: ./netvm storage' >&2; exit 2; }
+    exec python3 -I -B "$base/scripts/storage_report.py"
+fi
+if [[ ${1:-} == logs ]]; then
+    shift
+    case "${1:-}" in
+      watch) shift; exec python3 -I -B -u "$base/scripts/stand_watch.py" "$@" ;;
+      ''|--failed|--dev) exec python3 -I -B "$base/scripts/run_log.py" --logs "$@" ;;
+      *) exec python3 -I -B "$base/scripts/socks_log.py" "$@" ;;
+    esac
+fi
+if [[ ${1:-} != --help && -z ${NETVM_LOG_ACTIVE:-} && -r "$base/scripts/run_log.py" ]] && command -v python3 >/dev/null; then
+    exec python3 -I -B "$base/scripts/run_log.py" "$0" "$@"
+fi
+case "${1:-}" in
+  socks)
+    if [[ ${2:-} == logging ]]; then
+        shift
+        exec python3 -I -B -u "$base/scripts/socks_manage.py" "$@"
+    fi
+    [[ $# == 1 ]] || exit 2
+    exec python3 -I -B "$base/scripts/endpoint.py" --uri ;;
+  parallel)
+    shift
+    if [[ ${1:-} == prepare ]]; then
+        shift
+        exec python3 -I -B -u "$base/scripts/parallel_image.py" "$@"
+    fi
+    exec python3 -I -B -u "$base/scripts/parallel_route.py" "$@" ;;
+  profile) shift; exec python3 -B "$base/scripts/profiles.py" "$@" ;;
+  hardware)
+    case "${2:-}" in
+      scan) exec "$base/scripts/map_usb_controllers.sh" ;;
+      verify) exec "$base/scripts/detect_hardware.sh" --check-only ;;
+    esac ;;
+esac
+cat <<'USAGE'
+./netvm parallel plan [--details] [--file FILE] [--node ROLE]
+./netvm parallel prepare [--node ROLE] [--base-only] [--socks-ip IP] [--socks-port PORT]
+./netvm parallel {start,configure,stop,uri} [--node ROLE]
+./netvm parallel start --node ROLE --trace-boot
+./netvm parallel repair --node ROLE [--from-base]
+./netvm parallel status [--all | --node ROLE]
+./netvm resilience {run,status,history,guard,disk,rehearse} [--help]
+./netvm logs [--failed|--dev]
+./netvm logs watch [--once|--status|--enable|--disable]
+./netvm logs (--node ROLE | --system OS) --service socks [--history N | --summary N | --live]
+./netvm storage
+./netvm socks
+./netvm socks check-blocklist
+./netvm socks status (--all | --node ROLE) [--plan]
+./netvm socks logging (--all | --node ROLE) (--check | --apply)
+./netvm socks log --node ROLE [--json] [--color auto|always|never] [--no-process] [--seconds N] [--listen IP:PORT]
+./netvm profile --help
+./netvm hardware {scan,verify}
+USAGE
+[[ "${1:-}" == --help ]] || exit 2

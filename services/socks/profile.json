@@ -1,0 +1,19 @@
+{
+  "releases": {
+    "freebsd": "15.1",
+    "openbsd": "8.0",
+    "netbsd": "11.1"
+  },
+  "source": {
+    "version": "1.0.6",
+    "url": "https://github.com/3proxy/3proxy/releases/download/1.0.6/3proxy-1.0.6.tar.gz",
+    "sha256": "1a3e267d222a2a420e56a87bd90a512adf64f00ec93c3196e314ffe8815f6d74"
+  },
+  "freebsd_pkg": {
+    "version": "0.9.5_2",
+    "url": "https://pkg.freebsd.org/FreeBSD:15:amd64/latest/All/Hashed/3proxy-0.9.5_2~2$spu6ps9y.pkg",
+    "packagesite": "spu6ps9yxhsphfez717yjitqfzkgc1h438kfg76gcgargd6j1tzsw5iyb77xaz1y67keuttj94isix6xerreg5tdhxuxnz6peuhu6jn",
+    "sha256": "874522bad0b31b580ebf167e63af6bbd9e3988ddb7c2653b20e156d322782715",
+    "binary_sha256": "7f097836f283e2697b67ff4b6eeb82601ba50936a9c2a1c77486e250ec3f05de"
+  }
+}

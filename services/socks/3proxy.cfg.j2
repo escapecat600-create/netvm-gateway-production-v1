@@ -1,0 +1,27 @@
+nserver {{ upstream_dns }}
+nscache 65536
+timeouts 1 5 30 60 180 1800 15 60
+daemon
+{% if allow_direct_dns %}
+auth iponly
+allow * 10.137.0.2
+deny *
+dnspr -i{{ lan_ip }}
+flush
+{% endif %}
+log /var/log/netvm-socks/socks.log H
+rotate 24
+logformat "Gv1 %t %N %p %E %C %c %R %r %O %I %D %1-1T"
+{% if netvm_socks_user is defined or netvm_socks_password is defined %}
+users "{{ netvm_socks_user }}:CL:{{ netvm_socks_password | replace('"', '""') }}"
+auth strong
+{% else %}
+auth iponly
+{% endif %}
+{% for target in netvm_socks_deny | default([]) %}
+deny * * {{ target }} * CONNECT
+{% endfor %}
+allow {{ netvm_socks_user | default('*') }} 10.137.0.2 * * CONNECT
+deny *
+socks {{ '-u2 ' if netvm_socks_user is defined else '' }}-p{{ socks_port }} -i{{ lan_ip }} -e{{ wan_ip }}
+flush
